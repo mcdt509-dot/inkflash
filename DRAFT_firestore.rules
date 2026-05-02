@@ -1,0 +1,79 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helpers ---
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+
+    // --- Entity Validations ---
+
+    function isValidDesign(data) {
+      return data.keys().hasAll(['authorId', 'prompt', 'imageUrl', 'createdAt', 'likesCount'])
+             && data.keys().size() <= 8
+             && data.authorId == request.auth.uid
+             && data.prompt is string && data.prompt.size() <= 1000
+             && data.imageUrl is string && data.imageUrl.size() <= 2000000 // Support base64
+             && data.likesCount is int && data.likesCount >= 0
+             && data.createdAt == request.time;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['id', 'email'])
+             && data.id == request.auth.uid
+             && data.email is string && data.email.size() <= 256;
+    }
+
+    function isValidLike(data) {
+      return data.keys().hasAll(['userId', 'designId', 'createdAt'])
+             && data.userId == request.auth.uid
+             && data.designId is string && data.designId.size() <= 128
+             && data.createdAt == request.time;
+    }
+
+    // --- Collection Matches ---
+
+    match /users/{userId} {
+      allow get: if true;
+      allow list: if false; // Deny broad user listing
+      allow create: if isSignedIn() && isOwner(userId) && isValidUser(incoming());
+      allow update: if isSignedIn() && isOwner(userId) && isValidUser(incoming())
+                       && incoming().id == existing().id
+                       && incoming().email == existing().email;
+      allow delete: if false; // Users shouldn't delete profiles easily
+    }
+
+    match /designs/{designId} {
+      allow get: if true;
+      allow list: if true;
+      allow create: if isSignedIn() && isValidId(designId) && isValidDesign(incoming());
+      allow update: if isSignedIn() && (
+        // Action: Self-Edit
+        (isOwner(existing().authorId) && isValidDesign(incoming())
+         && incoming().diff(existing()).affectedKeys().hasOnly(['prompt', 'imageUrl', 'tags']))
+        ||
+        // Action: Like Count Increment (Atomic increment pattern check)
+        (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount'])
+         && (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1))
+      );
+      allow delete: if isSignedIn() && isOwner(existing().authorId);
+    }
+
+    match /likes/{likeId} {
+      // Must follow userId_designId pattern
+      allow get: if true;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(likeId) && isValidLike(incoming())
+                       && likeId == request.auth.uid + '_' + incoming().designId
+                       && existsAfter(/databases/$(database)/documents/designs/$(incoming().designId));
+      allow delete: if isSignedIn() && isOwner(resource.data.userId);
+    }
+  }
+}

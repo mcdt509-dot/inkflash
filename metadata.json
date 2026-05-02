@@ -1,0 +1,6 @@
+{
+  "name": "InkFlash",
+  "description": "A collaborative platform for tattoo artists to generate, explore, and share tattoo flash designs using AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["AI Image Generation", "Community Sharing", "Portfolio Management"]
+}
